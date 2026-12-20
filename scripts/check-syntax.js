@@ -31,7 +31,7 @@ for (const file of jsFiles) {
 }
 
 // HTML files: parse each inline <script> body.
-for (const file of ['settings.html', 'magnet-popup.html']) {
+for (const file of ['settings.html', 'magnet-popup.html', 'changelog.html']) {
   const full = path.join(root, file);
   if (!fs.existsSync(full)) continue;
   const html = fs.readFileSync(full, 'utf8');

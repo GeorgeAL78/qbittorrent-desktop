@@ -46,6 +46,7 @@ const DEFAULT_CONFIG = {
   allowUntrustedCerts: true,
   autoAddMagnets: false,
   autoAddTorrents: false,
+  useQbtAddDialog: false,
   notificationsEnabled: true,
   completionNotifications: true,
   addedNotifications: true,
@@ -139,10 +140,11 @@ function qbtPost(apiPath, fields) {
         if (sc) qbtCookie = sc.map(c => c.split(';')[0]).join('; ');
         let data = '';
         res.on('data', d => (data += d));
-        res.on('end', () => resolve({ status: res.statusCode, body: data.trim() }));
+        res.on('end', () => resolve({ status: res.statusCode, body: data.trim(), setCookie: sc || [] }));
       },
     );
     req.on('error', reject);
+    req.setTimeout(10000, () => req.destroy(new Error('timeout')));
     req.write(body);
     req.end();
   });
@@ -190,7 +192,10 @@ async function ensureLoggedIn() {
   if (!config.username) return true;
   try {
     const res = await qbtPost('/api/v2/auth/login', { username: config.username, password: config.password });
-    return res.body === 'Ok.' || res.body === 'Ok';
+    if (!res || res.status < 200 || res.status >= 300 || /^fail/i.test(res.body)) return false;
+    // qBittorrent 4.x answers "Ok."; 5.x answers 204 with an empty body, so the
+    // session cookie is what tells success apart.
+    return res.body === 'Ok.' || res.body === 'Ok' || res.setCookie.some(c => /SID/i.test(c));
   } catch (e) {
     return false;
   }
@@ -289,8 +294,11 @@ function createMainWindow() {
       showTrayNotification('qBittorrent Desktop is running in the tray.', undefined, 'trayHintNotifications');
     } else {
       saveWindowBounds();
+      // The hidden add popup would otherwise keep the app running.
+      if (!isQuitting) { isQuitting = true; app.quit(); }
     }
   });
+  mainWindow.on('closed', () => { mainWindow = null; });
   mainWindow.on('resize', saveWindowBounds);
   mainWindow.on('move', saveWindowBounds);
 
@@ -320,7 +328,7 @@ function createMainWindow() {
   });
 }
 
-function loadQbittorrent() {
+async function loadQbittorrent() {
   if (!mainWindow) return;
   qbtCookie = null; // reset session on reload/URL change
   if (!config.qbUrl) {
@@ -329,6 +337,23 @@ function loadQbittorrent() {
     return;
   }
   const url = config.qbUrl.replace(/\/$/, '');
+  // Log in with the saved credentials and hand the session to the window, so
+  // the Web UI does not ask for them again.
+  if (config.username) {
+    try {
+      if (await ensureLoggedIn() && qbtCookie && mainWindow && !mainWindow.isDestroyed()) {
+        for (const pair of qbtCookie.split('; ')) {
+          const eq = pair.indexOf('=');
+          if (eq <= 0) continue;
+          await mainWindow.webContents.session.cookies.set({
+            url: url + '/', name: pair.slice(0, eq), value: pair.slice(eq + 1),
+            path: '/', httpOnly: true, secure: url.startsWith('https:'),
+          });
+        }
+      }
+    } catch (e) { /* the Web UI shows its own login page */ }
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   mainWindow.loadURL(url).catch(() => {});
   mainWindow.setTitle('qBittorrent Desktop — ' + url);
 }
@@ -368,6 +393,7 @@ function updateTrayMenu() {
           click: pauseDownloads, enabled: !!config.qbUrl },
     { type: 'separator' },
     { label: 'Settings', click: openSettings },
+    { label: "What's New", click: openChangelog },
     // Portable builds can't self-update, so don't offer an action that can't work.
     ...(isPortable ? [] : [{ label: 'Check for Updates', click: checkForUpdatesManual }]),
     { label: 'Open in Browser', click: () => shell.openExternal(config.qbUrl) },
@@ -377,7 +403,10 @@ function updateTrayMenu() {
 }
 
 function showMainWindow() {
-  if (!mainWindow) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (isQuitting || !app.isReady()) return;
+    createMainWindow();
+  }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
@@ -475,6 +504,7 @@ async function addMagnetFromClipboard() {
     });
     return;
   }
+  if (await openInQbtDialog({ magnets: [text] })) return;
   const ok = await addMagnetViaApi(text);
   if (ok) {
     showTrayNotification('Magnet link added to qBittorrent.', undefined, 'addedNotifications');
@@ -494,6 +524,7 @@ async function addTorrentFromDialog() {
     properties: ['openFile', 'multiSelections'],
   });
   if (result.canceled || !result.filePaths.length) return;
+  if (await openInQbtDialog({ files: result.filePaths })) return;
   for (const filePath of result.filePaths) {
     const ok = await addTorrentFileViaApi(filePath);
     if (!ok) {
@@ -518,6 +549,7 @@ async function handleFileArg(filePath) {
 }
 
 async function addTorrentFile(filePath) {
+  if (await openInQbtDialog({ files: [filePath] })) return;
   const ok = await addTorrentFileViaApi(filePath);
   showTrayNotification(ok ? `Added: ${path.basename(filePath)}` : `Failed to add: ${path.basename(filePath)}`, undefined, 'addedNotifications');
   if (ok && mainWindow && mainWindow.isVisible()) mainWindow.webContents.reload();
@@ -532,6 +564,7 @@ async function handleMagnetArg(magnetUrl) {
 async function handleDetectedMagnet(magnetUrl) {
   if (!magnetUrl) return;
   if (config.autoAddMagnets) {
+    if (await openInQbtDialog({ magnets: [magnetUrl] })) return;
     const ok = await addMagnetViaApi(magnetUrl);
     if (ok) {
       showTrayNotification(`Magnet added: ${getMagnetName(magnetUrl)}`, undefined, 'addedNotifications');
@@ -722,73 +755,87 @@ function openSettings() {
   settingsWindow.on('closed', () => { settingsWindow = null; });
 }
 
-// ── qBittorrent add-torrent dialog (via JS injection into the web UI) ────────
-async function openQbtAddDialog(magnetUrl) {
+// ── What's New (changelog from the bundled README) ─────────────────────────
+let changelogWindow = null;
+
+function readChangelog() {
+  let text;
+  try { text = fs.readFileSync(path.join(__dirname, 'README.md'), 'utf8'); } catch (e) { return []; }
+  const start = text.indexOf('\n## Changelog');
+  if (start < 0) return [];
+  const section = text.slice(start + 1).split(/\n## (?!#)/)[0].split('## Changelog')[1] || '';
+  const entries = [];
+  for (const line of section.split(/\r?\n/)) {
+    const h = line.match(/^### v(\d+\.\d+\.\d+)/);
+    if (h) entries.push({ version: h[1], notes: [] });
+    else if (entries.length && /^- /.test(line)) entries[entries.length - 1].notes.push(line.slice(2).trim());
+  }
+  return entries;
+}
+
+function openChangelog() {
+  if (changelogWindow) { changelogWindow.show(); changelogWindow.focus(); return; }
+  changelogWindow = new BrowserWindow({
+    width: 760, height: 560, minWidth: 520, minHeight: 360,
+    title: "qBittorrent Desktop — What's New",
+    icon: getIconPath(),
+    backgroundColor: '#1a1a2e',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+    autoHideMenuBar: true,
+  });
+  const openOutside = (url) => { if (/^https?:/i.test(url)) shell.openExternal(url); };
+  changelogWindow.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
+  changelogWindow.webContents.on('will-navigate', (e, url) => { e.preventDefault(); openOutside(url); });
+  changelogWindow.loadFile(path.join(__dirname, 'changelog.html'));
+  changelogWindow.on('closed', () => { changelogWindow = null; });
+}
+
+ipcMain.handle('get-changelog', () => readChangelog());
+ipcMain.handle('open-changelog', () => openChangelog());
+
+// ── qBittorrent's own add-torrent dialog (optional) ─────────────────────────
+// Resolves 'ready' once the Web UI can open its add dialog, 'unsupported' when
+// the loaded page cannot (login page, qBittorrent 4.x), or 'timeout'.
+async function waitForQbtWebUi(timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (!mainWindow || mainWindow.isDestroyed()) return 'unsupported';
+    try {
+      const state = await mainWindow.webContents.executeJavaScript(`(() => {
+        if (document.readyState !== 'complete') return 'loading';
+        const c = window.qBittorrent && window.qBittorrent.Client;
+        if (c && typeof c.createAddTorrentWindow === 'function' && typeof c.uploadTorrentFiles === 'function'
+            && document.getElementById('transferList')) return 'ready';
+        if (document.getElementById('loginform') || (c && !c.createAddTorrentWindow)) return 'unsupported';
+        return 'loading';
+      })()`, true);
+      if (state !== 'loading') return state;
+    } catch (e) { /* page is navigating */ }
+    await new Promise(r => setTimeout(r, 300));
+  }
+  return 'timeout';
+}
+
+// Opens qBittorrent's add dialog for the given magnets / .torrent files when the
+// "use qBittorrent's add dialog" setting is on. Returns false when the caller
+// should add directly instead (setting off, or the Web UI cannot show it).
+async function openInQbtDialog({ magnets = [], files = [] }) {
+  if (!config.useQbtAddDialog) return false;
   showMainWindow();
-  await new Promise(r => setTimeout(r, 200));
   try {
-    // Single script: observer fires the moment the textarea appears, no fixed delay needed
-    const result = await mainWindow.webContents.executeJavaScript(`
-      new Promise((resolve) => {
-        const url = ${JSON.stringify(magnetUrl)};
-
-        function fillInput(el) {
-          el.focus();
-          const proto = el instanceof HTMLTextAreaElement
-            ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-          const setter = Object.getOwnPropertyDescriptor(proto, 'value');
-          if (setter && setter.set) setter.set.call(el, url);
-          else el.value = url;
-          el.dispatchEvent(new Event('input',  { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-
-        // Snapshot existing visible textareas so we only target the new dialog one
-        function visibleInputs() {
-          return new Set(Array.from(document.querySelectorAll('textarea, input[type="text"]')).filter(el => {
-            const r = el.getBoundingClientRect();
-            return r.width > 10 && r.height > 10;
-          }));
-        }
-
-        const before = visibleInputs();
-
-        const observer = new MutationObserver(() => {
-          const newInputs = Array.from(document.querySelectorAll('textarea, input[type="text"]')).filter(el => {
-            if (before.has(el)) return false;
-            const r = el.getBoundingClientRect();
-            return r.width > 10 && r.height > 10;
-          });
-          if (newInputs.length > 0) {
-            observer.disconnect();
-            fillInput(newInputs[0]);
-            resolve('filled');
-          }
-        });
-
-        // Watch for new elements and style/class changes (dialog may already exist, just shown)
-        observer.observe(document.body, {
-          childList: true, subtree: true,
-          attributes: true, attributeFilter: ['style', 'class', 'hidden'],
-        });
-        setTimeout(() => { observer.disconnect(); resolve('timeout'); }, 5000);
-
-        // Click the toolbar button to open the dialog
-        const btn = document.querySelector(
-          '#downloadButton, [id*="download"], [title*="link" i], [title*="URL" i], [title*="magnet" i], [aria-label*="link" i]'
-        );
-        if (btn) {
-          btn.click();
-        } else {
-          observer.disconnect();
-          resolve('no-btn');
-        }
-      })
-    `);
-
-    return result === 'filled';
-  } catch (e) {}
-  return false;
+    const torrents = files.map(f => ({ name: path.basename(f), data: fs.readFileSync(f).toString('base64') }));
+    if (await waitForQbtWebUi(15000) !== 'ready') return false;
+    return await mainWindow.webContents.executeJavaScript(`(() => {
+      const client = window.qBittorrent.Client;
+      for (const m of ${JSON.stringify(magnets)}) client.createAddTorrentWindow(m, m);
+      const t = ${JSON.stringify(torrents)};
+      if (t.length) client.uploadTorrentFiles(t.map(x => new File(
+        [Uint8Array.from(atob(x.data), ch => ch.charCodeAt(0))], x.name, { type: 'application/x-bittorrent' })));
+      return true;
+    })()`, true);
+  } catch (e) {
+    return false;
+  }
 }
 
 // ── IPC ──────────────────────────────────────────────────────────────────────
@@ -962,6 +1009,7 @@ ipcMain.handle('popup-add', async () => {
   // Keep lastClipboardText as the URL so it won't re-trigger while the link
   // is still in the clipboard, but will fire again if copied a second time.
   lastClipboardText = item.value;
+  if (await openInQbtDialog({ magnets: [item.value] })) return;
   const ok = await addMagnetViaApi(item.value);
   if (ok && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
 });

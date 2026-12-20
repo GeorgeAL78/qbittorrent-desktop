@@ -197,12 +197,14 @@ nativeAddEventListener.call(document, 'dblclick', (e) => {
       '<ul>' +
         '<li><a id="qbd-menu-settings">Settings</a></li>' +
         '<li><a id="qbd-menu-update">Check for Updates</a></li>' +
+        '<li><a id="qbd-menu-changelog">What\'s New</a></li>' +
         '<li class="divider"><a id="qbd-menu-browser">Open in Browser</a></li>' +
       '</ul>';
     navUl.appendChild(li);
 
     li.querySelector('#qbd-menu-settings').addEventListener('click', () => ipcRenderer.invoke('open-settings'));
     li.querySelector('#qbd-menu-update').addEventListener('click', () => ipcRenderer.invoke('check-for-updates'));
+    li.querySelector('#qbd-menu-changelog').addEventListener('click', () => ipcRenderer.invoke('open-changelog'));
     li.querySelector('#qbd-menu-browser').addEventListener('click', () => ipcRenderer.invoke('open-in-browser'));
     return true;
   };

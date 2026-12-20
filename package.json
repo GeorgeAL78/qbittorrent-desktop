@@ -1,6 +1,6 @@
 {
   "name": "@georgeal78/qbittorrent-desktop",
-  "version": "1.0.52",
+  "version": "1.0.53",
   "description": "qBittorrent Desktop Client for Windows 11",
   "main": "main.js",
   "author": "qBittorrent Desktop",
@@ -21,19 +21,22 @@
     "version": "node scripts/update-components.js && git add README.md"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.12"
   },
   "devDependencies": {
-    "electron": "^45.4.1",
-    "electron-builder": "^26.18.0"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.1"
   },
   "overrides": {
     "js-yaml": "^4.3.2",
+    "semver@^7": "^7.8.6",
+    "cross-spawn@^7": "^7.1.2",
+    "tar": "^8.1.10",
     "app-builder-lib": {
       "@electron/get": "^5.1.0",
-      "minimatch": "^11.0.5",
+      "minimatch": "^11.0.19",
       "@electron/universal": {
-        "minimatch": "^11.0.5"
+        "minimatch": "^11.0.19"
       }
     }
   },
@@ -74,7 +77,16 @@
     "files": [
       "**/*",
       "!node_modules/.cache",
-      "!**/*.map"
+      "!**/*.map",
+      "!.npmrc",
+      "!CLAUDE.md",
+      "!CONTRIBUTING.md",
+      "!SECURITY.md",
+      "!screenshot.js",
+      "!make_icon.py",
+      "!scripts{,/**}",
+      "!assets/screenshots{,/**}",
+      "!.github{,/**}"
     ],
     "extraResources": [
       {

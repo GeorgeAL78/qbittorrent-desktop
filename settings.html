@@ -318,6 +318,14 @@
         </label>
       </div>
       <div class="toggle-row" style="margin-top:12px">
+        <span class="toggle-label">Open qBittorrent's add dialog (save path, category, files)</span>
+        <label class="toggle">
+          <input type="checkbox" id="useQbtAddDialog" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="hint">Off: torrents are added directly with qBittorrent's default options. If your qBittorrent version can't show it, torrents are added directly.</div>
+      <div class="toggle-row" style="margin-top:12px">
         <span class="toggle-label">Tray "Pause All" also stops seeding</span>
         <label class="toggle">
           <input type="checkbox" id="pauseIncludesSeeding" />
@@ -431,6 +439,7 @@
       document.getElementById('registerMagnetHandler').checked = cfg.registerMagnetHandler !== false;
       document.getElementById('autoAddMagnets').checked = !!cfg.autoAddMagnets;
       document.getElementById('autoAddTorrents').checked = !!cfg.autoAddTorrents;
+      document.getElementById('useQbtAddDialog').checked = !!cfg.useQbtAddDialog;
       document.getElementById('pauseIncludesSeeding').checked = !!cfg.pauseIncludesSeeding;
       document.getElementById('notificationsEnabled').checked = cfg.notificationsEnabled !== false;
       document.getElementById('completionNotifications').checked = cfg.completionNotifications !== false;
@@ -484,6 +493,7 @@
         registerMagnetHandler: document.getElementById('registerMagnetHandler').checked,
         autoAddMagnets: document.getElementById('autoAddMagnets').checked,
         autoAddTorrents: document.getElementById('autoAddTorrents').checked,
+        useQbtAddDialog: document.getElementById('useQbtAddDialog').checked,
         pauseIncludesSeeding: document.getElementById('pauseIncludesSeeding').checked,
         notificationsEnabled: document.getElementById('notificationsEnabled').checked,
         completionNotifications: document.getElementById('completionNotifications').checked,
